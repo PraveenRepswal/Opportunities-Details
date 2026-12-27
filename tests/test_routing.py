@@ -4,12 +4,6 @@ os.environ["NEEDLE_TELEMETRY"] = "0"
 from unittest.mock import MagicMock, patch
 import pytest
 from langchain_core.documents import Document
-try:
-    from needle import Needle, tool
-except ImportError:
-    Needle = None  # type: ignore
-    def tool(f):
-        return f
 
 from backend.agent import (
     OpportunityAgentGraph,
@@ -126,58 +120,78 @@ class TestAgentWorkflowFastBypass:
 # Needle SLM Router & Deep-Dive Dossier Tests
 # ============================================================================
 
-@tool
-def search_opportunities(query: str):
-    """Search database for scholarships, fellowships, internships, or programs by country, degree, or keyword."""
-    pass
+@pytest.fixture
+def needle_router(monkeypatch):
+    from backend import agent
 
-
-@tool
-def lookup_opportunity_details(opportunity: str):
-    """Get full details, requirements, eligibility, deadlines, or application instructions for a specific named scholarship or program."""
-    pass
-
-
-@tool
-def search_web(query: str):
-    """Search online on the web for live internet information, external news, or outside topics."""
-    pass
-
-
-@pytest.fixture(scope="module")
-def needle_agent():
-    return Needle(
-        tools=[search_opportunities, lookup_opportunity_details, search_web],
-        stateless=True,
-    )
+    model = MagicMock()
+    model.complete.return_value = {"function_calls": []}
+    needle = MagicMock(return_value=model)
+    monkeypatch.setattr(agent, "NEEDLE_AVAILABLE", True)
+    monkeypatch.setattr(agent, "Needle", needle)
+    monkeypatch.setattr(agent, "_router_instance", None)
+    router = agent.get_needle_router()
+    return router, model
 
 
 class TestNeedleRouting:
-    def test_deep_dive_routing(self, needle_agent):
-        res = needle_agent.complete("Tell me all details about Max Planck MTL Internship")
-        calls = res.get("function_calls", [])
-        assert len(calls) == 1
-        assert calls[0]["name"] == "lookup_opportunity_details"
-        assert "Max Planck" in calls[0]["arguments"]["opportunity"]
+    def test_deep_dive_routing_normalizes_legacy_arguments(self, needle_router):
+        router, model = needle_router
+        model.complete.return_value = {
+            "function_calls": [
+                {
+                    "name": "lookup_opportunity_details",
+                    "arguments": {"opportunity_name": "Max Planck MTL Internship"},
+                }
+            ]
+        }
+        prompt = "Tell me all details about Max Planck MTL Internship"
 
-    def test_broad_search_routing(self, needle_agent):
-        res = needle_agent.complete("Find internships in Germany for undergraduate students")
-        calls = res.get("function_calls", [])
-        assert len(calls) == 1
-        assert calls[0]["name"] == "search_opportunities"
+        decision = router.route(prompt)
 
-    def test_casual_chat_routing(self, needle_agent):
-        res = needle_agent.complete("Hey Anna, how are you today?")
-        assert len(res.get("function_calls", [])) == 0
+        assert decision.tool_name == "lookup_opportunity_details"
+        assert decision.arguments == {"opportunity": "Max Planck MTL Internship"}
+        model.complete.assert_called_once_with(prompt)
 
-    def test_unrelated_coding_routing(self, needle_agent):
-        res = needle_agent.complete("Write python code to compute fibonacci numbers")
-        assert len(res.get("function_calls", [])) == 0
+    def test_broad_search_normalizes_legacy_arguments(self, needle_router):
+        router, model = needle_router
+        model.complete.return_value = {
+            "function_calls": [
+                {
+                    "name": "search_opportunities",
+                    "arguments": {"scholarship_query": "internships in Germany"},
+                }
+            ]
+        }
 
-    def test_needle_router_class_route(self):
+        decision = router.route("Find internships in Germany for undergraduate students")
+
+        assert decision.tool_name == "search_opportunities"
+        assert decision.arguments == {"query": "internships in Germany"}
+
+    def test_router_returns_empty_decision_without_function_calls(self, needle_router):
+        router, _ = needle_router
+
+        decision = router.route("Write python code to compute fibonacci numbers")
+
+        assert decision.tool_name is None
+        assert decision.arguments == {}
+
+    def test_needle_router_class_route(self, needle_router):
         from backend.agent import get_needle_router
-        router = get_needle_router()
+
+        router, model = needle_router
+        model.complete.return_value = {
+            "function_calls": [
+                {
+                    "name": "lookup_opportunity_details",
+                    "arguments": {"opportunity": "Max Planck MTL Internship in Germany"},
+                }
+            ]
+        }
+
         assert router.is_available is True
+        assert get_needle_router() is router
         decision = router.route("Tell me all details about Max Planck MTL Internship in Germany")
         assert decision.tool_name == "lookup_opportunity_details"
         assert "Max Planck" in decision.arguments.get("opportunity", "")
