@@ -150,7 +150,8 @@ class TestNeedleRouting:
         decision = router.route(prompt)
 
         assert decision.tool_name == "lookup_opportunity_details"
-        assert decision.arguments == {"opportunity": "Max Planck MTL Internship"}
+        assert decision.arguments["opportunity"] == "Max Planck MTL Internship"
+        assert decision.arguments["opportunity_name"] == "Max Planck MTL Internship"
         model.complete.assert_called_once_with(prompt)
 
     def test_broad_search_normalizes_legacy_arguments(self, needle_router):
@@ -167,7 +168,43 @@ class TestNeedleRouting:
         decision = router.route("Find internships in Germany for undergraduate students")
 
         assert decision.tool_name == "search_opportunities"
-        assert decision.arguments == {"query": "internships in Germany"}
+        assert decision.arguments["query"] == "internships in Germany"
+        assert decision.arguments["scholarship_query"] == "internships in Germany"
+
+    def test_web_search_normalizes_legacy_arguments(self, needle_router):
+        router, model = needle_router
+        model.complete.return_value = {
+            "function_calls": [
+                {
+                    "name": "search_web",
+                    "arguments": {"web_query": "recent scholarship updates"},
+                }
+            ]
+        }
+
+        decision = router.route("Search online for recent scholarship updates")
+
+        assert decision.tool_name == "search_web"
+        assert decision.arguments["query"] == "recent scholarship updates"
+        assert decision.arguments["web_query"] == "recent scholarship updates"
+
+    def test_canonical_argument_takes_precedence_over_legacy_alias(self, needle_router):
+        router, model = needle_router
+        model.complete.return_value = {
+            "function_calls": [
+                {
+                    "name": "lookup_opportunity_details",
+                    "arguments": {
+                        "opportunity": "Canonical name",
+                        "opportunity_name": "Legacy name",
+                    },
+                }
+            ]
+        }
+
+        decision = router.route("Tell me about the opportunity")
+
+        assert decision.arguments["opportunity"] == "Canonical name"
 
     def test_router_returns_empty_decision_without_function_calls(self, needle_router):
         router, _ = needle_router
